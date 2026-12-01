@@ -14,6 +14,7 @@
 # A tree identical to the release branch's needs no checks. A repository without release-checks.sh
 # refuses; PROMOTE_UNCHECKED="<reason>" promotes anyway and records the reason in the receipt.
 #
+# Daily release budget: --apply claims today's release slot first (see the block before the push).
 # Exit 0 promoted, checked, already there, or a dry run; 1 the checks failed; 2 refused.
 set -euo pipefail
 rev=""; mode=dry
@@ -82,6 +83,15 @@ elif has_receipt; then echo "[promote] receipt $receipt found on the receipts br
 elif [ "$mode" = apply ]; then run_checks || exit $?
 else echo "[promote] no receipt for tree ${tree:0:12} yet: --apply will run scripts/release-checks.sh first."; fi
 if [ "$mode" != apply ]; then echo "[promote] dry run. Re-run with --apply to push."; exit 0; fi
+# Daily release budget (owner, 2026-12-01): the release branch moves at most once a UTC day. Claim the
+# slot (tag release/<day>.<n>, scripts/release_budget.py) BEFORE the push; CI deploy jobs re-check it.
+# Slots 2-3: RELEASE_URGENT_APP=amal|thurayya RELEASE_URGENT_REASON="<why>" (emails the owner first).
+budget="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release_budget.py"
+[ -f "$budget" ] || { echo "[promote] REFUSED: $budget is missing; every release claims the daily budget." >&2; exit 2; }
+urgent=(); [ -z "${RELEASE_URGENT_APP:-}" ] || urgent=(--urgent "$RELEASE_URGENT_APP" --reason "${RELEASE_URGENT_REASON:-}")
+claim=$(python3 "$budget" --repo . claim --sha "$sha" ${urgent[@]+"${urgent[@]}"}) || {
+  echo "[promote] REFUSED by the daily release budget (python3 $budget status)." >&2; exit 2; }
+echo "[promote] release slot: $claim"
 git push --no-verify origin "$sha:refs/heads/$rel"
 live=$(git ls-remote origin "refs/heads/$rel" | cut -f1)
 [ "$live" = "$sha" ] || { echo "[promote] read-back mismatch: origin $rel is $live" >&2; exit 2; }
