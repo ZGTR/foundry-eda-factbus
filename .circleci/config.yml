@@ -14,7 +14,34 @@ jobs:
             "$HOME/.local/bin/uv" --version
       - run:
           name: Verify the library, IaC modules, and local event delivery
-          command: bash scripts/release-checks.sh
+          command: |
+            receipt_remote=$(mktemp -d)
+            trap 'rm -rf "$receipt_remote"' EXIT
+            git init --quiet --bare "$receipt_remote"
+            # Mirror the release refs so the native check can push and read back
+            # its receipt without write access to the real origin.
+            git fetch --quiet --no-tags origin \
+              refs/heads/main:refs/remotes/origin/main \
+              refs/heads/develop:refs/remotes/origin/develop
+            git push --quiet "$receipt_remote" \
+              refs/remotes/origin/main:refs/heads/main \
+              refs/remotes/origin/develop:refs/heads/develop
+            origin_receipts=$(git ls-remote --heads origin refs/heads/receipts)
+            if [ -n "$origin_receipts" ]; then
+              git fetch --quiet --no-tags origin refs/heads/receipts:refs/remotes/origin/receipts
+              git push --quiet "$receipt_remote" refs/remotes/origin/receipts:refs/heads/receipts
+            fi
+            git remote set-url origin "$receipt_remote"
+            bash scripts/promote.sh "$CIRCLE_SHA1" --check
+            receipt_ref=refs/heads/receipts
+            receipt_range=("$receipt_ref")
+            if parent=$(git -C "$receipt_remote" rev-parse --verify --quiet "$receipt_ref^"); then
+              receipt_range+=("^$parent")
+            fi
+            git -C "$receipt_remote" bundle create /tmp/factbus-release-receipt.bundle "${receipt_range[@]}"
+      - store_artifacts:
+          path: /tmp/factbus-release-receipt.bundle
+          destination: factbus-release-receipt.bundle
 
 workflows:
   verify:
