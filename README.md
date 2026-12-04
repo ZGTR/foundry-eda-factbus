@@ -77,6 +77,40 @@ staging. Create the outbox table from your own Alembic revision with
 `factbus.adapters.sql_migration.upgrade_0001(op)`. PostgreSQL and MySQL are supported, on
 SQLAlchemy 1.4.36+ and 2.0.
 
+#### Publish a source observation
+
+Use `Event.observed` when an adapter discovers a source record or a change to it.
+Stage it with the same `producer.stage(session, event)` call.
+
+```python
+event = Event.observed(
+    type="signal.observed",
+    source="example.source-adapter",
+    subject="document-42",
+    id="9a80aa13-daf7-43b6-8447-0eee5f85ddc5",
+    orgid="org-7",
+    source_revision="rev-3",
+    occurred_at="2026-09-23T09:15:00+02:00",
+    observed_at="2026-09-25T12:00:00Z",
+    data={"ref": "document-42"},
+)
+```
+
+`time` is the source occurrence instant. `observedat` is when the adapter saw the
+revision. Both inputs accept timezone-aware datetimes or strings in
+`YYYY-MM-DDTHH:MM:SS[.ffffff]Z` form or with a signed `HH:MM` offset. The envelope
+stores both in UTC. Late observations preserve the source instant. The consumer's
+`max_event_age` still applies to the occurrence time and defaults to 30 days.
+A graph consumer can stamp its own `recorded_at` when it commits the projection.
+
+The producer supplies a stable, globally unique `id`, an organization scope
+(`orgid`), and an opaque source revision (`sourcerev`). Persist the envelope so retries
+and replay keep the original ID, revision and timestamps. Emit edits and retractions
+with their own IDs and source revisions under the producer's event contract.
+Carry only pointers and metadata the destination is allowed to see. Source content
+stays in its authorized system, where the consumer checks access before resolving a
+pointer.
+
 ### 3. Consume (DynamoDB inbox, no VPC)
 
 ```python

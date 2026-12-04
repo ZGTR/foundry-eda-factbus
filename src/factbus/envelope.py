@@ -15,6 +15,7 @@ which naming an envelope uses. Nothing here performs I/O.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -25,6 +26,11 @@ __all__ = ["CLOUDEVENTS_SPECVERSION", "Event"]
 
 CLOUDEVENTS_SPECVERSION = "1.0"
 
+_OFFSET_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]{1,6})?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+
 
 def _new_id() -> str:
     return str(uuid.uuid4())
@@ -32,6 +38,18 @@ def _new_id() -> str:
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _utc_timestamp(value: str | datetime, field_name: str) -> str:
+    message = f"Event.observed {field_name} must be a timestamp with an explicit UTC offset"
+    try:
+        if isinstance(value, str) and _OFFSET_TIMESTAMP.fullmatch(value):
+            value = datetime.fromisoformat(value.upper())
+        if isinstance(value, datetime) and value.utcoffset() is not None:
+            return value.astimezone(UTC).isoformat()
+    except (ValueError, OverflowError) as error:
+        raise ValueError(message) from error
+    raise ValueError(message)
 
 
 @dataclass(frozen=True)
@@ -57,6 +75,43 @@ class Event:
         clash = reserved.intersection(self.extensions)
         if clash:
             raise ValueError(f"extension attributes may not reuse core names: {sorted(clash)}")
+
+    @classmethod
+    def observed(
+        cls,
+        *,
+        type: str,
+        source: str,
+        id: str,
+        orgid: str,
+        source_revision: str,
+        occurred_at: str | datetime,
+        observed_at: str | datetime,
+        subject: str | None = None,
+        data: Mapping[str, Any] | None = None,
+    ) -> Event:
+        """Build a source observation with an explicit identity, scope and both instants.
+
+        Keep the original ID and timestamps on replay. Use a new ID for a correction or
+        retraction. Timestamps accept offset-aware datetimes or strings with seconds
+        and an explicit offset, and are written in UTC.
+        """
+        for name, value in (("id", id), ("orgid", orgid), ("source_revision", source_revision)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"Event.observed {name} must be a non-blank string")
+        return cls(
+            type=type,
+            source=source,
+            id=id,
+            subject=subject,
+            data={} if data is None else data,
+            time=_utc_timestamp(occurred_at, "occurred_at"),
+            extensions={
+                "orgid": orgid,
+                "observedat": _utc_timestamp(observed_at, "observed_at"),
+                "sourcerev": source_revision,
+            },
+        )
 
     def to_envelope(self) -> dict[str, Any]:
         envelope: dict[str, Any] = {
