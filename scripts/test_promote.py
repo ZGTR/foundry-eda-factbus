@@ -105,6 +105,16 @@ class Promote(unittest.TestCase):
         self.assertEqual(self.main(), sha)
         self.assertEqual([p for p in self.root.iterdir() if p.name.startswith(".release-")], [], "worktree removed")
 
+    def test_second_release_of_the_day_is_refused_by_the_budget(self):
+        first = self.land({"f.txt": "two\n"})
+        self.assertEqual(promote(self.b, "--apply", PROMOTE_UNCHECKED="x").returncode, 0)
+        self.assertIn("refs/tags/release/", git(self.a, "ls-remote", "--tags", "origin"))
+        self.land({"f.txt": "three\n"})
+        r = promote(self.b, "--apply", PROMOTE_UNCHECKED="x")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("slot is used", r.stderr)
+        self.assertEqual(self.main(), first, "main did not move")
+
     def test_refuses_a_commit_not_on_develop(self):
         git(self.a, "checkout", "-q", "-b", "side")
         (self.a / "f.txt").write_text("side\n")
