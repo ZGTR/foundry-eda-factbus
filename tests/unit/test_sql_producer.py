@@ -10,8 +10,7 @@ import pytest
 from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, event, select
 from sqlalchemy.orm import Session
 
-from factbus.envelope import Event
-from factbus.sql_producer import SqlProducer
+from factbus import Event, SqlProducer
 from tests.support import CountingMetrics, ManualClock, ScriptedBus
 
 def sqlite_engine(path):
@@ -63,6 +62,27 @@ def test_a_committed_row_is_published_after_commit(world):
     assert sent_ids(bus) == ["ord-1"]
     row = producer.store.row(1)
     assert row is not None and row.sent_at is not None
+
+
+def test_sql_producer_publishes_late_source_observation_without_restamping(world):
+    engine, producer, bus, _ = world
+    observation = Event.observed(
+        type="signal.observed", source="example.adapter", subject="doc-1",
+        id="obs-1", orgid="org-1", source_revision="rev-1",
+        occurred_at="2026-08-01T08:42:07.321+02:00", observed_at="2026-09-25T13:00:00+01:00",
+        data={"ref": "doc-1"},
+    )
+    with Session(engine) as session, session.begin():
+        producer.stage(session, observation)
+    (entry,) = bus.calls[0]
+    detail = json.loads(entry.detail)
+    assert detail == {
+        "specversion": "1.0", "id": "obs-1", "type": "signal.observed", "source": "example.adapter",
+        "subject": "doc-1", "time": "2026-08-01T06:42:07.321000+00:00",
+        "datacontenttype": "application/json", "data": {"ref": "doc-1"},
+        "orgid": "org-1", "sourcerev": "rev-1", "observedat": "2026-09-25T12:00:00+00:00",
+    }
+    assert Event.from_envelope(detail) == observation
 
 
 def test_an_undated_dict_envelope_is_stamped_at_staging(world):
