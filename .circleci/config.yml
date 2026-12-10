@@ -1,6 +1,51 @@
 version: 2.1
 
+parameters:
+  # Cloud release path (land once, owner 10 December 2026): scripts/request_release.sh sets these on a
+  # develop pipeline; only the `promote` workflow runs. See scripts/ci-promote.sh.
+  release_sha:
+    type: string
+    default: ""
+  release_mode:
+    type: enum
+    enum: [none, dry-run, daily, owner-approved, incident, urgent]
+    default: none
+  release_reason:
+    type: string
+    default: ""
+  release_urgent_app:
+    type: string
+    default: ""
+
 jobs:
+  promote:
+    # The only path that moves `main` (scripts/ci-promote.sh runs scripts/promote.sh unchanged). The push
+    # credential is the write deploy key in context land-once-promote-foundry-eda-factbus, which is
+    # restricted to this project's develop pipelines; a dry run needs none.
+    machine:
+      image: ubuntu-2404:current
+    environment:
+      RELEASE_SHA: << pipeline.parameters.release_sha >>
+      RELEASE_MODE: << pipeline.parameters.release_mode >>
+      RELEASE_REASON: << pipeline.parameters.release_reason >>
+      RELEASE_URGENT_APP: << pipeline.parameters.release_urgent_app >>
+    steps:
+      - checkout
+      - run:
+          name: Install uv (the release checks use it; only needed when no green receipt exists)
+          command: |
+            set -o pipefail
+            curl -fsSL https://astral.sh/uv/0.13.5/install.sh | UV_UNMANAGED_INSTALL="$HOME/.local/bin" sh
+            "$HOME/.local/bin/uv" --version
+            python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+      - run:
+          name: Promote (scripts/ci-promote.sh)
+          command: bash scripts/ci-promote.sh
+          no_output_timeout: 45m
+      - store_artifacts:
+          path: /tmp/promote
+          destination: promote
+
   verify:
     machine:
       image: ubuntu-2404:current
@@ -45,5 +90,22 @@ jobs:
 
 workflows:
   verify:
+    when:
+      and:
+        - equal: [none, << pipeline.parameters.release_mode >>]
     jobs:
       - verify
+  # Cloud release path (owner, 10 December 2026): scripts/request_release.sh <sha> [mode].
+  promote:
+    when:
+      and:
+        - not:
+            equal: [none, << pipeline.parameters.release_mode >>]
+        - equal: [develop, << pipeline.git.branch >>]
+    jobs:
+      - promote:
+          context: land-once-promote-foundry-eda-factbus
+          serial-group: << pipeline.project.slug >>/promote
+          filters:
+            branches:
+              only: develop
