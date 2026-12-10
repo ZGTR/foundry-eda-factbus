@@ -49,23 +49,26 @@ echo "[request-release] $slug pipeline $number: ${sha:0:12} mode $mode"
 deadline=$(( $(date +%s) + ${REQUEST_RELEASE_TIMEOUT:-5400} ))
 wf=""
 while [ -z "$wf" ]; do
-  wf=$(call "$api/pipeline/$pid/workflow" | python3 -c 'import json,sys
+  # Right after the trigger CircleCI can answer 404 for the new pipeline's workflows: retry.
+  wf=$({ call "$api/pipeline/$pid/workflow" 2>/dev/null || echo '{}'; } | python3 -c 'import json,sys
 items = [w for w in json.load(sys.stdin).get("items", []) if w["name"] == "promote"]
 print(items[0]["id"] if items else "")')
   if [ -z "$wf" ]; then
-    state=$(call "$api/pipeline/$pid" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["state"], json.dumps(d.get("errors", [])))')
+    state=$({ call "$api/pipeline/$pid" 2>/dev/null || echo '{"state": "pending"}'; } \
+      | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["state"], json.dumps(d.get("errors", [])))')
     case "$state" in errored*) echo "[request-release] pipeline $number errored: $state" >&2; exit 1 ;; esac
     [ "$(date +%s)" -lt "$deadline" ] || { echo "[request-release] no promote workflow started in time" >&2; exit 3; }
-    sleep 5
+    sleep "${REQUEST_RELEASE_POLL:-5}"
   fi
 done
 echo "[request-release] workflow: https://app.circleci.com/pipelines/$slug/$number/workflows/$wf"
 [ "${REQUEST_RELEASE_NO_WAIT:-}" != 1 ] || exit 0
 while :; do
-  status=$(call "$api/workflow/$wf" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
-  case "$status" in running|on_hold|not_run|queued) ;; *) break ;; esac
+  status=$({ call "$api/workflow/$wf" 2>/dev/null || echo '{"status": "unreachable"}'; } \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
+  case "$status" in running|on_hold|queued|unreachable) ;; *) break ;; esac
   [ "$(date +%s)" -lt "$deadline" ] || { echo "[request-release] still $status after the timeout; follow the link above" >&2; exit 3; }
-  sleep 15
+  sleep "${REQUEST_RELEASE_POLL:-15}"
 done
 rel=$(git ls-remote --heads origin main master | sed 's#.*refs/heads/##' | head -1)
 tip=$(git ls-remote origin "refs/heads/$rel" | cut -f1)

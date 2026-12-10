@@ -169,6 +169,7 @@ class CiPromote(Fixture):
 class FakeCircleCI(BaseHTTPRequestHandler):
     workflow_status = "success"
     triggered: list = []
+    early_404s = 0  # CircleCI answers 404 for a pipeline's workflows just after the trigger
 
     def log_message(self, *args):
         pass
@@ -187,7 +188,12 @@ class FakeCircleCI(BaseHTTPRequestHandler):
         self.reply({"id": "p-1", "number": 7, "state": "created"}, 201)
 
     def do_GET(self):
-        if self.path == "/pipeline/p-1/workflow":
+        if self.path == "/pipeline/p-1/workflow" and FakeCircleCI.early_404s > 0:
+            FakeCircleCI.early_404s -= 1
+            self.reply({"message": "Not found"}, 404)
+        elif self.path == "/pipeline/p-1":
+            self.reply({"id": "p-1", "number": 7, "state": "created", "errors": []})
+        elif self.path == "/pipeline/p-1/workflow":
             self.reply({"items": [{"id": "w-1", "name": "promote"}]})
         elif self.path == "/workflow/w-1":
             self.reply({"id": "w-1", "status": FakeCircleCI.workflow_status})
@@ -200,6 +206,7 @@ class RequestRelease(Fixture):
         super().setUp()
         FakeCircleCI.triggered = []
         FakeCircleCI.workflow_status = "success"
+        FakeCircleCI.early_404s = 0
         self.server = HTTPServer(("127.0.0.1", 0), FakeCircleCI)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -207,7 +214,8 @@ class RequestRelease(Fixture):
 
     def request(self, *args):
         env = self.env(CIRCLECI_API=f"http://127.0.0.1:{self.server.server_port}",
-                       CIRCLECI_TOKEN="t", REQUEST_RELEASE_SLUG="gh/o/r")
+                       CIRCLECI_TOKEN="t", REQUEST_RELEASE_SLUG="gh/o/r",
+                       REQUEST_RELEASE_POLL="0")
         return subprocess.run(["bash", "scripts/request_release.sh", *args], cwd=self.work, env=env,
                               capture_output=True, text=True)
 
@@ -221,6 +229,18 @@ class RequestRelease(Fixture):
             "release_urgent_app": ""}})
         self.assertIn("https://app.circleci.com/pipelines/gh/o/r/7/workflows/w-1", r.stdout)
         self.assertIn("final: success", r.stdout)
+
+    def test_waits_through_the_early_404_for_a_new_pipeline(self):
+        FakeCircleCI.early_404s = 2
+        r = self.request(self.sha)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("final: success", r.stdout)
+
+    def test_a_not_run_workflow_ends_the_wait(self):
+        FakeCircleCI.workflow_status = "not_run"
+        r = self.request(self.sha)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("final: not_run", r.stdout)
 
     def test_a_failed_workflow_exits_1(self):
         FakeCircleCI.workflow_status = "failed"
