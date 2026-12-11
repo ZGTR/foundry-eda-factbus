@@ -2,7 +2,8 @@
 
 Run: python3 scripts/test_ci_promote.py (or pytest).
 ci-promote.sh runs against a real throwaway origin (a bare repository) holding this checkout's own
-promote.sh, release_budget.py and publish_ref.py, so every push, tag and refusal is git's own behaviour.
+promote.sh, release_budget.py and publish helper, so every push, tag and refusal is git's own
+behaviour.
 request_release.sh runs against a local fake of the CircleCI v2 API. The same file serves every
 land-once repository that releases with scripts/promote.sh.
 """
@@ -32,8 +33,14 @@ ENV = {
     "NO_PROXY": "127.0.0.1,localhost",
     "no_proxy": "127.0.0.1,localhost",
 }
-for name in ("PROMOTE_UNCHECKED", "RELEASE_INCIDENT", "RELEASE_URGENT_APP", "PROMOTE_DEPLOY_KEY_B64",
-             "CIRCLE_BRANCH", "RELEASE_FULL"):
+for name in (
+    "PROMOTE_UNCHECKED",
+    "RELEASE_INCIDENT",
+    "RELEASE_URGENT_APP",
+    "PROMOTE_DEPLOY_KEY_B64",
+    "CIRCLE_BRANCH",
+    "RELEASE_FULL",
+):
     ENV.pop(name, None)
 
 
@@ -55,8 +62,10 @@ class Fixture(unittest.TestCase):
         git(self.root, "clone", "-q", str(self.origin), str(self.work))
         (self.work / "scripts").mkdir()
         # This repository's own release scripts, whatever its ref-publishing helper is called.
-        for path in [HERE / name for name in ("promote.sh", "release_budget.py", "ci-promote.sh",
-                                              "request_release.sh")] + sorted(HERE.glob("*publish*.py")):
+        for path in [
+            HERE / name
+            for name in ("promote.sh", "release_budget.py", "ci-promote.sh", "request_release.sh")
+        ] + sorted(HERE.glob("*publish*.py")):
             shutil.copy(path, self.work / "scripts" / path.name)
         (self.work / "scripts" / "release-checks.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
         (self.work / "f.txt").write_text("one\n")
@@ -70,12 +79,22 @@ class Fixture(unittest.TestCase):
         self.main = git(self.work, "rev-parse", "HEAD~1")
 
     def env(self, **extra):
-        return {**ENV, "HOME": str(self.home), "CIRCLE_BRANCH": "develop",
-                "PROMOTE_SUMMARY_DIR": str(self.root / "summary"), **extra}
+        return {
+            **ENV,
+            "HOME": str(self.home),
+            "CIRCLE_BRANCH": "develop",
+            "PROMOTE_SUMMARY_DIR": str(self.root / "summary"),
+            **extra,
+        }
 
     def ci(self, **extra):
-        return subprocess.run(["bash", "scripts/ci-promote.sh"], cwd=self.work, env=self.env(**extra),
-                              capture_output=True, text=True)
+        return subprocess.run(
+            ["bash", "scripts/ci-promote.sh"],
+            cwd=self.work,
+            env=self.env(**extra),
+            capture_output=True,
+            text=True,
+        )
 
     def key(self):
         if not shutil.which("ssh-keygen"):
@@ -109,8 +128,12 @@ class CiPromote(Fixture):
             self.assertIn("needs release_reason", r.stderr)
 
     def test_urgent_needs_amal_or_thurayya(self):
-        r = self.ci(RELEASE_SHA=self.sha, RELEASE_MODE="urgent", RELEASE_REASON="crash",
-                    RELEASE_URGENT_APP="other")
+        r = self.ci(
+            RELEASE_SHA=self.sha,
+            RELEASE_MODE="urgent",
+            RELEASE_REASON="crash",
+            RELEASE_URGENT_APP="other",
+        )
         self.assertEqual(r.returncode, 2)
         self.assertIn("amal or thurayya", r.stderr)
 
@@ -133,13 +156,17 @@ class CiPromote(Fixture):
         self.assertFalse(self.summary()["promoted"])
 
     def test_an_injected_unchecked_escape_is_ignored(self):
-        # No receipt and no checks may run: release-checks.sh fails, and PROMOTE_UNCHECKED is dropped.
+        # No receipt and no checks may run: release-checks.sh fails; PROMOTE_UNCHECKED is dropped.
         (self.work / "scripts" / "release-checks.sh").write_text("#!/usr/bin/env bash\nexit 1\n")
         git(self.work, "commit", "-qam", "red checks")
         git(self.work, "push", "-q", "origin", "HEAD:refs/heads/develop")
         sha = git(self.work, "rev-parse", "HEAD")
-        r = self.ci(RELEASE_SHA=sha, RELEASE_MODE="daily", PROMOTE_DEPLOY_KEY_B64=self.key(),
-                    PROMOTE_UNCHECKED="sneak")
+        r = self.ci(
+            RELEASE_SHA=sha,
+            RELEASE_MODE="daily",
+            PROMOTE_DEPLOY_KEY_B64=self.key(),
+            PROMOTE_UNCHECKED="sneak",
+        )
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(self.remote("refs/heads/main"), self.main)
 
@@ -213,20 +240,37 @@ class RequestRelease(Fixture):
         self.addCleanup(self.server.shutdown)
 
     def request(self, *args):
-        env = self.env(CIRCLECI_API=f"http://127.0.0.1:{self.server.server_port}",
-                       CIRCLECI_TOKEN="t", REQUEST_RELEASE_SLUG="gh/o/r",
-                       REQUEST_RELEASE_POLL="0")
-        return subprocess.run(["bash", "scripts/request_release.sh", *args], cwd=self.work, env=env,
-                              capture_output=True, text=True)
+        env = self.env(
+            CIRCLECI_API=f"http://127.0.0.1:{self.server.server_port}",
+            CIRCLECI_TOKEN="t",
+            REQUEST_RELEASE_SLUG="gh/o/r",
+            REQUEST_RELEASE_POLL="0",
+        )
+        return subprocess.run(
+            ["bash", "scripts/request_release.sh", *args],
+            cwd=self.work,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
 
     def test_triggers_develop_with_the_parameters_and_follows_to_success(self):
         r = self.request(self.sha[:10], "incident", "sign-in broken")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         path, body = FakeCircleCI.triggered[0]
         self.assertEqual(path, "/project/gh/o/r/pipeline")
-        self.assertEqual(body, {"branch": "develop", "parameters": {
-            "release_sha": self.sha, "release_mode": "incident", "release_reason": "sign-in broken",
-            "release_urgent_app": ""}})
+        self.assertEqual(
+            body,
+            {
+                "branch": "develop",
+                "parameters": {
+                    "release_sha": self.sha,
+                    "release_mode": "incident",
+                    "release_reason": "sign-in broken",
+                    "release_urgent_app": "",
+                },
+            },
+        )
         self.assertIn("https://app.circleci.com/pipelines/gh/o/r/7/workflows/w-1", r.stdout)
         self.assertIn("final: success", r.stdout)
 
