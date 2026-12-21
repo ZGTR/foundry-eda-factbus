@@ -37,12 +37,21 @@ api=${CIRCLECI_API:-https://circleci.com/api/v2}
 # In a Claude cloud session the egress proxy replaces this header with the real credential.
 token=${CIRCLECI_TOKEN:-${CIRCLE_TOKEN:-proxy-injected}}
 call() { curl -fsS -H "Circle-Token: $token" -H 'Content-Type: application/json' "$@"; }
+# /pipeline/run is CircleCI's current trigger. The older POST /project/<slug>/pipeline answers 403 "Permission denied"
+# to a personal token that may start pipelines here (seen 21 December 2026). It needs the id of the repository's own
+# pipeline definition: the one whose config comes from the GitHub OAuth project (others are one-off app pipelines).
+definition=$(call "$api/project/$slug" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' 2>/dev/null \
+  | { read -r project && call "$api/projects/$project/pipeline-definitions"; } | python3 -c 'import json,sys
+ids = [d["id"] for d in json.load(sys.stdin)["items"] if d["config_source"]["provider"] == "github_oauth"]
+sys.exit(1) if len(ids) != 1 else print(ids[0])' 2>/dev/null) || {
+  echo "[request-release] CircleCI did not name one pipeline for $slug (is the project followed, and the token valid?)" >&2; exit 2; }
 body=$(python3 -c 'import json,sys
-sha, mode, reason, app = sys.argv[1:]
-print(json.dumps({"branch": "develop", "parameters": {
+sha, mode, reason, app, definition = sys.argv[1:]
+develop = {"branch": "develop"}
+print(json.dumps({"definition_id": definition, "config": develop, "checkout": develop, "parameters": {
     "release_sha": sha, "release_mode": mode, "release_reason": reason, "release_urgent_app": app}}))' \
-  "$sha" "$mode" "$reason" "$app")
-pipeline=$(call -X POST "$api/project/$slug/pipeline" -d "$body") || {
+  "$sha" "$mode" "$reason" "$app" "$definition")
+pipeline=$(call -X POST "$api/project/$slug/pipeline/run" -d "$body") || {
   echo "[request-release] CircleCI refused the trigger for $slug (is the project followed, and the token valid?)" >&2; exit 2; }
 read -r pid number < <(printf '%s' "$pipeline" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["id"], d["number"])')
 echo "[request-release] $slug pipeline $number: ${sha:0:12} mode $mode"
