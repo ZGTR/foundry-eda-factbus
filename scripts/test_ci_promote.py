@@ -196,6 +196,10 @@ class CiPromote(Fixture):
 class FakeCircleCI(BaseHTTPRequestHandler):
     workflow_status = "success"
     triggered: list = []
+    # A project can also hold one-off GitHub App pipelines; only the OAuth one is the repo's own.
+    OWN = {"id": "def-own", "config_source": {"provider": "github_oauth"}}
+    ONE_OFF = {"id": "def-one-off", "config_source": {"provider": "github_app"}}
+    definitions: list = [ONE_OFF, OWN]
     early_404s = 0  # CircleCI answers 404 for a pipeline's workflows just after the trigger
 
     def log_message(self, *args):
@@ -218,6 +222,10 @@ class FakeCircleCI(BaseHTTPRequestHandler):
         if self.path == "/pipeline/p-1/workflow" and FakeCircleCI.early_404s > 0:
             FakeCircleCI.early_404s -= 1
             self.reply({"message": "Not found"}, 404)
+        elif self.path == "/project/gh/o/r":
+            self.reply({"id": "proj-1"})
+        elif self.path == "/projects/proj-1/pipeline-definitions":
+            self.reply({"items": FakeCircleCI.definitions})
         elif self.path == "/pipeline/p-1":
             self.reply({"id": "p-1", "number": 7, "state": "created", "errors": []})
         elif self.path == "/pipeline/p-1/workflow":
@@ -234,6 +242,7 @@ class RequestRelease(Fixture):
         FakeCircleCI.triggered = []
         FakeCircleCI.workflow_status = "success"
         FakeCircleCI.early_404s = 0
+        FakeCircleCI.definitions = [FakeCircleCI.ONE_OFF, FakeCircleCI.OWN]
         self.server = HTTPServer(("127.0.0.1", 0), FakeCircleCI)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -258,11 +267,13 @@ class RequestRelease(Fixture):
         r = self.request(self.sha[:10], "incident", "sign-in broken")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         path, body = FakeCircleCI.triggered[0]
-        self.assertEqual(path, "/project/gh/o/r/pipeline")
+        self.assertEqual(path, "/project/gh/o/r/pipeline/run")
         self.assertEqual(
             body,
             {
-                "branch": "develop",
+                "definition_id": "def-own",
+                "config": {"branch": "develop"},
+                "checkout": {"branch": "develop"},
                 "parameters": {
                     "release_sha": self.sha,
                     "release_mode": "incident",
@@ -273,6 +284,14 @@ class RequestRelease(Fixture):
         )
         self.assertIn("https://app.circleci.com/pipelines/gh/o/r/7/workflows/w-1", r.stdout)
         self.assertIn("final: success", r.stdout)
+
+    def test_refuses_without_triggering_when_the_pipeline_is_not_clear(self):
+        for definitions in ([FakeCircleCI.ONE_OFF], [FakeCircleCI.OWN, FakeCircleCI.OWN]):
+            FakeCircleCI.definitions = definitions
+            r = self.request(self.sha)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("did not name one pipeline", r.stderr)
+        self.assertEqual(FakeCircleCI.triggered, [])
 
     def test_waits_through_the_early_404_for_a_new_pipeline(self):
         FakeCircleCI.early_404s = 2
