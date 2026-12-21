@@ -196,7 +196,7 @@ class CiPromote(Fixture):
 class FakeCircleCI(BaseHTTPRequestHandler):
     workflow_status = "success"
     triggered: list = []
-    # A project can also hold one-off GitHub App pipelines; only the OAuth one is the repository's own.
+    # A project can also hold one-off GitHub App pipelines; only the OAuth one is the repo's own.
     OWN = {"id": "def-own", "config_source": {"provider": "github_oauth"}}
     ONE_OFF = {"id": "def-one-off", "config_source": {"provider": "github_app"}}
     definitions: list = [ONE_OFF, OWN]
